@@ -9,4 +9,4 @@
 - Students must enter their full name before starting the test.
 - All 30 questions (101–130) and all 4 choices `(A)–(D)` must be transcribed verbatim from the exam PDF.
 - On submit ("Nộp bài"), ONLY display the total correct count `X / 30` (and percentage); do NOT reveal individual right/wrong indicators or answer keys to prevent answer leakage.
-- Admin tab is gated by passcode `2809`.
+- Admin tab is gated by passcode bảo mật xác thực qua máy chủ.

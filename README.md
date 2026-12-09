@@ -5,7 +5,7 @@ Trang web kiểm tra trực tuyến gồm 30 câu hỏi TOEIC Reading Part 5 (10
 - Hiển thị toàn bộ hướng dẫn bài đọc, 30 câu hỏi và 4 lựa chọn `(A) (B) (C) (D)`.
 - **Khi và chỉ khi bấm Nộp bài**: chấm điểm và hiển thị tổng số câu đúng `X / 30` (ẩn đáp án chi tiết để bảo mật đề thi).
 - Lưu kết quả ngay trên trình duyệt và đồng bộ về tab `650_Mini test Part 5_HK3 Test 1_30Qs` trên Google Sheets dùng chung.
-- Tab **Admin** bảo vệ bằng passcode `2809` để xem điểm, tìm kiếm và xuất file CSV.
+- Tab **Admin** bảo vệ bằng passcode bảo mật xác thực qua máy chủ để xem điểm, tìm kiếm và xuất file CSV.
 
 ## Cập nhật Google Apps Script hỗ trợ nhiều tab (1 lần duy nhất)
 Để cùng 1 link Apps Script phục vụ được cả bài Part 7 cũ lẫn bài Part 5 mới (và các đề tiếp theo):

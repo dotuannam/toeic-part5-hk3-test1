@@ -16,5 +16,5 @@ Build and deploy a GitHub Pages web application for a 30-question TOEIC Reading 
 4. **Persistence & Google Sheets Sync**:
    - Save each submission (`id`, `timestamp`, `name`, `score`, `total`, `percentage`) to `localStorage` and POST it (including `sheet: "650_Mini test Part 5_HK3 Test 1_30Qs"`) to the shared Google Apps Script Web App URL.
 5. **Admin Tab (`Admin`)**:
-   - Protected by passcode `2809`.
+   - Protected by passcode bảo mật xác thực qua máy chủ.
    - Display summary statistics (total submissions, average score `/ 30`, highest score `/ 30`), search by student name, CSV export, and merged Cloud + Local submission table.

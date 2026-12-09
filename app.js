@@ -6,76 +6,137 @@
   const Q_END = window.APP_CONFIG.QUESTION_END || 130;
   const SHEET_NAME = window.APP_CONFIG.SHEET_NAME || "650_Mini test Part 5_HK3 Test 1_30Qs";
 
-  const MULTI_TAB_GAS_CODE = `// Google Apps Script Web App dùng chung cho nhiều đề Mini Test (nhiều tab trên cùng 1 Google Sheet)
-// Triển khai: Deploy -> Manage deployments -> Edit (biểu tượng bút chì) -> Version: New version -> Deploy
+  const MULTI_TAB_GAS_CODE = `// Google Apps Script Web App v4.1 — Dùng chung cho toàn bộ 4 trang Mini Test TOEIC
+// Triển khai: Deploy -> Manage deployments -> Edit (biểu tượng cây bút) -> Version: New version -> Deploy
 
 const DEFAULT_SHEET_NAME = "650_Mini test Part 7 Đơn_ 29Qs";
+const CONFIG_SHEET_NAME = "_AppConfig";
+const PASSCODE_SALT = "toeic-admin-v4:";
+const DEFAULT_PASSCODE_SHA256 = "b82fa24a24dd2ee388a17b259f398bffb9e5c3ce62923c0512e0df2d077d4bc7";
 
-function getOrCreateSheet(sheetName) {
+function jsonResponse(payload) {
+  return ContentService.createTextOutput(JSON.stringify(payload)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function sha256Hex(input) {
+  const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, input, Utilities.Charset.UTF_8);
+  let hex = "";
+  for (let i = 0; i < digest.length; i++) hex += ("0" + (digest[i] & 0xff).toString(16)).slice(-2);
+  return hex;
+}
+
+function isValidAdminPasscode(candidate) {
+  const val = String(candidate || "").trim();
+  if (!val) return false;
+  const customProp = PropertiesService.getScriptProperties().getProperty("ADMIN_PASSCODE");
+  if (customProp) return val === String(customProp).trim();
+  return sha256Hex(PASSCODE_SALT + val) === DEFAULT_PASSCODE_SHA256;
+}
+
+function getOrCreateSheet(sheetName, hasTestCol) {
   const targetName = String(sheetName || DEFAULT_SHEET_NAME).trim() || DEFAULT_SHEET_NAME;
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   let sheet = ss.getSheetByName(targetName);
-  if (!sheet) {
-    sheet = ss.insertSheet(targetName);
-  }
+  if (!sheet) sheet = ss.insertSheet(targetName);
   if (sheet.getLastRow() === 0) {
-    sheet.appendRow(["ID", "Timestamp", "Name", "Score", "Total", "Percentage"]);
+    sheet.appendRow(hasTestCol
+      ? ["ID", "Timestamp", "Name", "Score", "Total", "Percentage", "Test"]
+      : ["ID", "Timestamp", "Name", "Score", "Total", "Percentage"]);
   }
   return sheet;
 }
 
+function getConfigSheet() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sheet = ss.getSheetByName(CONFIG_SHEET_NAME);
+  if (!sheet) {
+    sheet = ss.insertSheet(CONFIG_SHEET_NAME);
+    sheet.appendRow(["Key", "Value", "UpdatedAt"]);
+  }
+  return sheet;
+}
+
+function readConfigValue(key) {
+  const rows = getConfigSheet().getDataRange().getValues();
+  for (let i = 1; i < rows.length; i++) {
+    if (String(rows[i][0]) === String(key)) {
+      try { return JSON.parse(rows[i][1]); } catch (err) { return rows[i][1]; }
+    }
+  }
+  return null;
+}
+
+function writeConfigValue(key, value) {
+  const sheet = getConfigSheet();
+  const rows = sheet.getDataRange().getValues();
+  const serialized = JSON.stringify(value);
+  const now = new Date().toISOString();
+  for (let i = 1; i < rows.length; i++) {
+    if (String(rows[i][0]) === String(key)) {
+      sheet.getRange(i + 1, 2, 1, 2).setValues([[serialized, now]]);
+      return;
+    }
+  }
+  sheet.appendRow([String(key), serialized, now]);
+}
+
+function sheetHasTestColumn(sheet) {
+  if (sheet.getLastRow() === 0) return false;
+  const headers = sheet.getRange(1, 1, 1, Math.max(1, sheet.getLastColumn())).getValues()[0];
+  return headers.map(function (h) { return String(h).trim().toLowerCase(); }).indexOf("test") !== -1;
+}
+
+function normalizeTimestamp(ts) {
+  return (ts instanceof Date) ? ts.toISOString() : String(ts || "");
+}
+
 function doGet(e) {
-  const requestedSheet = (e && e.parameter && e.parameter.sheet) ? e.parameter.sheet : DEFAULT_SHEET_NAME;
-  const sheet = getOrCreateSheet(requestedSheet);
+  const action = (e && e.parameter && e.parameter.action) ? String(e.parameter.action) : "";
+  if (action === "getConfig") {
+    const key = (e && e.parameter && e.parameter.key) ? String(e.parameter.key) : "";
+    return jsonResponse({ status: "ok", multiTab: true, configSupported: true, key: key, value: readConfigValue(key) });
+  }
+  const providedPass = (e && e.parameter && e.parameter.passcode) ? e.parameter.passcode : "";
+  if (!isValidAdminPasscode(providedPass)) {
+    return jsonResponse({ status: "unauthorized", message: "Invalid passcode" });
+  }
+  const requestedSheet = (e && e.parameter && e.parameter.sheet) ? String(e.parameter.sheet).trim() : DEFAULT_SHEET_NAME;
+  if (requestedSheet === CONFIG_SHEET_NAME) return jsonResponse({ status: "error", message: "Reserved sheet name" });
+  const sheet = getOrCreateSheet(requestedSheet, false);
+  const hasTest = sheetHasTestColumn(sheet);
   const rows = sheet.getDataRange().getValues();
   const results = [];
-
   for (let i = 1; i < rows.length; i++) {
-    const [id, timestamp, name, score, total, percentage] = rows[i];
+    const [id, timestamp, name, score, total, percentage, testCol] = rows[i];
     if (!name) continue;
-    results.push({
-      id: String(id),
-      timestamp: String(timestamp),
-      name: String(name),
-      score: Number(score),
-      total: Number(total),
-      percentage: Number(percentage),
-      sheet: sheet.getName(),
-      source: "Cloud"
-    });
+    const item = { id: String(id), timestamp: normalizeTimestamp(timestamp), name: String(name), score: Number(score), total: Number(total), percentage: Number(percentage), sheet: sheet.getName(), source: "Cloud" };
+    if (hasTest && testCol) item.testTitle = String(testCol);
+    results.push(item);
   }
-
-  return ContentService
-    .createTextOutput(JSON.stringify({
-      status: "ok",
-      multiTab: true,
-      sheet: sheet.getName(),
-      results: results.reverse()
-    }))
-    .setMimeType(ContentService.MimeType.JSON);
+  return jsonResponse({ status: "ok", multiTab: true, configSupported: true, sheet: sheet.getName(), results: results.reverse() });
 }
 
 function doPost(e) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
   try {
     const data = JSON.parse(e.postData.contents);
-    const targetSheet = data.sheet || (e && e.parameter && e.parameter.sheet) || DEFAULT_SHEET_NAME;
-    const sheet = getOrCreateSheet(targetSheet);
-    sheet.appendRow([
-      data.id || Utilities.getUuid(),
-      data.timestamp || new Date().toISOString(),
-      data.name || "Unknown",
-      Number(data.score || 0),
-      Number(data.total || 30),
-      Number(data.percentage || 0)
-    ]);
-
-    return ContentService
-      .createTextOutput(JSON.stringify({ status: "ok", multiTab: true, sheet: sheet.getName() }))
-      .setMimeType(ContentService.MimeType.JSON);
+    if (data.action === "setConfig") {
+      if (!isValidAdminPasscode(data.passcode)) return jsonResponse({ status: "unauthorized", message: "Invalid passcode" });
+      writeConfigValue(data.key, data.value);
+      return jsonResponse({ status: "ok", multiTab: true, configSupported: true, key: data.key, value: data.value });
+    }
+    const targetSheet = String(data.sheet || (e && e.parameter && e.parameter.sheet) || DEFAULT_SHEET_NAME).trim() || DEFAULT_SHEET_NAME;
+    if (targetSheet === CONFIG_SHEET_NAME) return jsonResponse({ status: "error", message: "Reserved sheet name" });
+    const sheet = getOrCreateSheet(targetSheet, Boolean(data.testTitle));
+    const rowBase = [data.id || Utilities.getUuid(), data.timestamp || new Date().toISOString(), data.name || "Unknown", Number(data.score || 0), Number(data.total || 0), Number(data.percentage || 0)];
+    if (sheetHasTestColumn(sheet)) rowBase.push(data.testTitle || "Test 1");
+    sheet.appendRow(rowBase);
+    return jsonResponse({ status: "ok", multiTab: true, configSupported: true, sheet: sheet.getName() });
   } catch (err) {
-    return ContentService
-      .createTextOutput(JSON.stringify({ status: "error", message: err.message }))
-      .setMimeType(ContentService.MimeType.JSON);
+    return jsonResponse({ status: "error", message: err.message });
+  } finally {
+    lock.releaseLock();
   }
 }`;
 
@@ -83,6 +144,8 @@ function doPost(e) {
   let selectedAnswers = {};
   let isSubmitted = false;
   let adminUnlocked = false;
+  // Held strictly in private closure memory after server verification; never stored in frontend config or Web Storage
+  let adminPasscode = "";
   let cachedResults = [];
 
   // DOM elements
@@ -90,6 +153,7 @@ function doPost(e) {
   const nameForm = document.getElementById("nameForm");
   const studentNameInput = document.getElementById("studentNameInput");
   const nameError = document.getElementById("nameError");
+  const modalAdminBtn = document.getElementById("modalAdminBtn");
   const studentBadge = document.getElementById("studentBadge");
   const studentNameDisplay = document.getElementById("studentNameDisplay");
 
@@ -166,6 +230,24 @@ function doPost(e) {
     localStorage.setItem(STORAGE_KEY_RESULTS, JSON.stringify(existing));
   }
 
+  function markLocalEntrySynced(id) {
+    const list = getLocalResults();
+    let changed = false;
+    list.forEach((item) => {
+      if (item.id === id) {
+        item.source = "Cloud";
+        changed = true;
+      }
+    });
+    if (changed) localStorage.setItem(STORAGE_KEY_RESULTS, JSON.stringify(list));
+  }
+
+  function sanitizeCsvCell(val) {
+    let s = String(val ?? "").replace(/"/g, '""');
+    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+    return `"${s}"`;
+  }
+
   // Tab switching
   function switchTab(tab) {
     const isTest = tab === "test";
@@ -175,7 +257,6 @@ function doPost(e) {
     adminTab.classList.toggle("hidden", isTest);
 
     if (!isTest) {
-      // Allow admin access even before entering a student name
       nameModal.classList.add("hidden");
       if (adminUnlocked) {
         loadAdminResults();
@@ -187,6 +268,7 @@ function doPost(e) {
 
   tabTestBtn.addEventListener("click", () => switchTab("test"));
   tabAdminBtn.addEventListener("click", () => switchTab("admin"));
+  if (modalAdminBtn) modalAdminBtn.addEventListener("click", () => switchTab("admin"));
 
   // Name Modal
   nameForm.addEventListener("submit", (e) => {
@@ -228,7 +310,6 @@ function doPost(e) {
     questionNavPills.innerHTML = "";
 
     window.TEST_QUESTIONS.forEach((q) => {
-      // Quick-jump pill
       const pill = document.createElement("button");
       pill.type = "button";
       pill.className = "q-pill";
@@ -239,7 +320,6 @@ function doPost(e) {
       });
       questionNavPills.appendChild(pill);
 
-      // Question card
       const card = document.createElement("article");
       card.className = "question-card";
       card.id = `question-${q.number}`;
@@ -320,7 +400,6 @@ function doPost(e) {
         score++;
       }
 
-      // Lock radio inputs without revealing right/wrong answers
       document.querySelectorAll(`input[name="q_${num}"]`).forEach((inp) => {
         inp.disabled = true;
       });
@@ -344,7 +423,6 @@ function doPost(e) {
 
     saveLocalResult(entry);
 
-    // Reveal score banner (only on submit)
     finalScoreEl.textContent = score;
     finalTotalEl.textContent = TOTAL;
     finalPercentEl.textContent = `${percentage}%`;
@@ -353,20 +431,26 @@ function doPost(e) {
     submitBar.classList.add("hidden");
     window.scrollTo({ top: 0, behavior: "smooth" });
 
-    // Sync to Google Sheets
     const baseUrl = getAppsScriptUrl();
     if (baseUrl) {
       saveStatusTextEl.textContent = "Đang lưu kết quả...";
       cloudStatusBadge.textContent = "Đang đồng bộ...";
       try {
-        await fetch(buildSheetSyncUrl(baseUrl), {
+        const res = await fetch(buildSheetSyncUrl(baseUrl), {
           method: "POST",
-          mode: "no-cors",
           headers: { "Content-Type": "text/plain;charset=utf-8" },
           body: JSON.stringify(entry)
         });
-        saveStatusTextEl.textContent = "Đã lưu trên trang web & đồng bộ Google Sheets.";
-        cloudStatusBadge.textContent = "Đã nộp bài";
+        const respData = await res.json().catch(() => null);
+        const ok = res.ok && (!respData || respData.status === "ok" || respData.result === "success");
+        if (ok) {
+          markLocalEntrySynced(entry.id);
+          saveStatusTextEl.textContent = "Đã lưu trên trang web & đồng bộ Google Sheets.";
+          cloudStatusBadge.textContent = "Đã nộp bài";
+        } else {
+          saveStatusTextEl.textContent = "Đã lưu cục bộ (Google Sheets phản hồi lỗi đồng bộ).";
+          cloudStatusBadge.textContent = "Đã lưu cục bộ";
+        }
       } catch {
         saveStatusTextEl.textContent = "Đã lưu trên trang web (lỗi kết nối Google Sheets).";
         cloudStatusBadge.textContent = "Đã lưu cục bộ";
@@ -391,66 +475,118 @@ function doPost(e) {
     nameModal.classList.remove("hidden");
   });
 
-  // Admin Passcode
-  adminPasscodeForm.addEventListener("submit", (e) => {
+  function extractTargetRows(data) {
+    if (!data || data.status !== "ok" || !Array.isArray(data.results)) return null;
+    if (data.multiTab) {
+      if (legacyScriptNotice) legacyScriptNotice.classList.add("hidden");
+      return data.results.map((r) => ({ ...r, source: "Cloud" }));
+    }
+    if (legacyScriptNotice) legacyScriptNotice.classList.remove("hidden");
+    return data.results.filter((r) => Number(r.total) === TOTAL).map((r) => ({ ...r, source: "Cloud" }));
+  }
+
+  function buildFingerprint(item) {
+    const normName = String(item.name || "").trim().toLowerCase();
+    const t = new Date(item.timestamp).getTime();
+    const bucket = Number.isFinite(t) ? Math.floor(t / 10000) : String(item.timestamp || "");
+    return `${normName}|${Number(item.score)}|${Number(item.total || TOTAL)}|${bucket}`;
+  }
+
+  function mergeAndRenderResults(cloud) {
+    const local = getLocalResults();
+    const seenIds = new Set();
+    const seenPrints = new Set();
+    const merged = [];
+    [...cloud, ...local].forEach((item) => {
+      const idKey = String(item.id || "").trim();
+      const fpKey = buildFingerprint(item);
+      if ((idKey && seenIds.has(idKey)) || seenPrints.has(fpKey)) return;
+      if (idKey) seenIds.add(idKey);
+      seenPrints.add(fpKey);
+      merged.push(item);
+    });
+
+    merged.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+    cachedResults = merged;
+    renderAdminTable();
+  }
+
+  // Admin Passcode (verified server-side via Google Apps Script; never stored in frontend)
+  adminPasscodeForm.addEventListener("submit", async (e) => {
     e.preventDefault();
-    if (adminPasscodeInput.value.trim() === window.APP_CONFIG.ADMIN_PASSCODE) {
-      adminUnlocked = true;
-      passcodeError.classList.add("hidden");
-      adminPasscodeInput.value = "";
-      adminLockCard.classList.add("hidden");
-      adminDashboard.classList.remove("hidden");
-      appsScriptUrlInput.value = getAppsScriptUrl();
-      loadAdminResults();
-    } else {
+    const entered = adminPasscodeInput.value.trim();
+    if (!entered) return;
+
+    const baseUrl = getAppsScriptUrl();
+    if (!baseUrl) {
+      passcodeError.textContent = "Chưa cấu hình URL Google Apps Script để xác thực.";
       passcodeError.classList.remove("hidden");
+      return;
+    }
+
+    const submitBtn = adminPasscodeForm.querySelector('button[type="submit"]');
+    const origText = submitBtn.textContent;
+    submitBtn.disabled = true;
+    submitBtn.textContent = "Đang xác thực...";
+    passcodeError.classList.add("hidden");
+
+    try {
+      const res = await fetch(`${buildSheetSyncUrl(baseUrl)}&passcode=${encodeURIComponent(entered)}&_t=${Date.now()}`);
+      const data = await res.json();
+      const cloudRows = extractTargetRows(data);
+
+      if (cloudRows !== null) {
+        adminUnlocked = true;
+        adminPasscode = entered;
+        adminPasscodeInput.value = "";
+        adminLockCard.classList.add("hidden");
+        adminDashboard.classList.remove("hidden");
+        appsScriptUrlInput.value = baseUrl;
+        mergeAndRenderResults(cloudRows);
+      } else {
+        passcodeError.textContent = "Passcode không đúng. Vui lòng thử lại.";
+        passcodeError.classList.remove("hidden");
+      }
+    } catch {
+      passcodeError.textContent = "Không thể kết nối máy chủ xác thực Google Sheets. Vui lòng thử lại.";
+      passcodeError.classList.remove("hidden");
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = origText;
     }
   });
 
   lockAdminBtn.addEventListener("click", () => {
     adminUnlocked = false;
+    adminPasscode = "";
+    cachedResults = [];
     adminDashboard.classList.add("hidden");
     adminLockCard.classList.remove("hidden");
   });
 
   // Load Admin Results (Cloud + Local merged)
   async function loadAdminResults() {
-    const local = getLocalResults();
+    if (!adminUnlocked || !adminPasscode) return;
+    if (!cachedResults.length) mergeAndRenderResults([]);
     let cloud = [];
     const baseUrl = getAppsScriptUrl();
 
     if (baseUrl) {
       try {
-        const res = await fetch(buildSheetSyncUrl(baseUrl));
+        const res = await fetch(`${buildSheetSyncUrl(baseUrl)}&passcode=${encodeURIComponent(adminPasscode)}&_t=${Date.now()}`);
         const data = await res.json();
-        if (data && Array.isArray(data.results)) {
-          if (data.multiTab) {
-            legacyScriptNotice.classList.add("hidden");
-            cloud = data.results;
-          } else {
-            // Apps Script is still running v1 single-tab (Part 7, total=29); filter only 30-question entries & show upgrade tip
-            legacyScriptNotice.classList.remove("hidden");
-            cloud = data.results.filter((r) => Number(r.total) === TOTAL);
-          }
+        if (data && data.status === "unauthorized") {
+          lockAdminBtn.click();
+          return;
         }
+        const rows = extractTargetRows(data);
+        if (rows !== null) cloud = rows;
       } catch {
         // Fallback to local only
       }
     }
 
-    const seen = new Set();
-    const merged = [];
-    [...cloud, ...local].forEach((item) => {
-      const key = item.id || `${item.name}-${item.timestamp}`;
-      if (!seen.has(key)) {
-        seen.add(key);
-        merged.push(item);
-      }
-    });
-
-    merged.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
-    cachedResults = merged;
-    renderAdminTable();
+    mergeAndRenderResults(cloud);
   }
 
   function renderAdminTable() {
@@ -459,11 +595,11 @@ function doPost(e) {
       String(r.name || "").toLowerCase().includes(q)
     );
 
-    statTotalCount.textContent = filtered.length;
-    if (filtered.length > 0) {
-      const sum = filtered.reduce((acc, r) => acc + Number(r.score || 0), 0);
-      const max = Math.max(...filtered.map((r) => Number(r.score || 0)));
-      statAvgScore.textContent = `${(sum / filtered.length).toFixed(1)} / ${TOTAL}`;
+    statTotalCount.textContent = cachedResults.length;
+    if (cachedResults.length > 0) {
+      const sum = cachedResults.reduce((acc, r) => acc + Number(r.score || 0), 0);
+      const max = Math.max(...cachedResults.map((r) => Number(r.score || 0)));
+      statAvgScore.textContent = `${(sum / cachedResults.length).toFixed(1)} / ${TOTAL}`;
       statMaxScore.textContent = `${max} / ${TOTAL}`;
     } else {
       statAvgScore.textContent = `0 / ${TOTAL}`;
@@ -471,7 +607,8 @@ function doPost(e) {
     }
 
     if (filtered.length === 0) {
-      resultsTableBody.innerHTML = `<tr><td colspan="6" class="empty-cell">Chưa có dữ liệu bài làm.</td></tr>`;
+      const msg = cachedResults.length ? "Không tìm thấy học viên phù hợp." : "Chưa có dữ liệu bài làm.";
+      resultsTableBody.innerHTML = `<tr><td colspan="6" class="empty-cell">${msg}</td></tr>`;
       return;
     }
 
@@ -504,19 +641,21 @@ function doPost(e) {
   });
 
   exportCsvBtn.addEventListener("click", () => {
-    if (cachedResults.length === 0) {
+    const q = adminSearchInput.value.trim().toLowerCase();
+    const rowsToExport = cachedResults.filter((r) => String(r.name || "").toLowerCase().includes(q));
+    if (rowsToExport.length === 0) {
       alert("Chưa có dữ liệu để xuất.");
       return;
     }
     const header = ["STT", "Ho ten", "Diem", "Tong cau", "Ti le (%)", "Thoi gian", "Nguon"];
-    const rows = cachedResults.map((r, i) => [
+    const rows = rowsToExport.map((r, i) => [
       i + 1,
-      `"${String(r.name || "").replace(/"/g, '""')}"`,
+      sanitizeCsvCell(r.name || ""),
       r.score,
       r.total || TOTAL,
       r.percentage ?? Math.round((Number(r.score) / TOTAL) * 100),
-      `"${new Date(r.timestamp).toLocaleString("vi-VN")}"`,
-      r.source || "Local"
+      sanitizeCsvCell(new Date(r.timestamp).toLocaleString("vi-VN")),
+      sanitizeCsvCell(r.source || "Local")
     ]);
     const csv = "\uFEFF" + [header.join(","), ...rows.map((r) => r.join(","))].join("\n");
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
@@ -543,7 +682,7 @@ function doPost(e) {
   copyGasCodeBtn.addEventListener("click", async () => {
     try {
       await navigator.clipboard.writeText(MULTI_TAB_GAS_CODE);
-      syncSaveMsg.textContent = "✓ Đã sao chép mã Code.gs đa tab! Hãy dán vào Extensions → Apps Script trên Google Sheet và bấm Deploy → Manage deployments → Edit → New version.";
+      syncSaveMsg.textContent = "✓ Đã sao chép mã Code.gs v4.1 dùng chung cho cả 4 web! Hãy dán vào Extensions → Apps Script trên Google Sheet và bấm Deploy → Manage deployments → Edit → New version.";
     } catch {
       syncSaveMsg.textContent = "Không thể sao chép tự động. Vui lòng mở file google-apps-script/Code.gs trong mã nguồn.";
     }
